@@ -3,9 +3,9 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
-
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
   return {
+    base: '/nvdnet/',
     plugins: [
       react(),
       tailwindcss(),
