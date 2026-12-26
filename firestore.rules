@@ -1,0 +1,485 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Primitive Helpers ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    // ---- Entity Validation Blueprints ----
+    function isValidProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'visibility', 'name', 'initials', 'grade', 'club',
+          'accentColor', 'vibeCheck', 'periodStatus', 'lunchLocation',
+          'streak', 'streakSymbol', 'isNvnet', 'ticTacToeWins',
+          'wordStreak', 'totalPoints', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'visibility', 'name', 'initials', 'grade', 'club',
+          'accentColor', 'vibeCheck', 'periodStatus', 'lunchLocation',
+          'libraryZoneId', 'streak', 'streakSymbol', 'isNvnet',
+          'ticTacToeWins', 'ticTacToeLosses', 'ticTacToeDraws',
+          'wordStreak', 'wordleDateKey', 'wordleSolved', 'onboardingComplete',
+          'totalPoints', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.visibility == 'campus' &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.initials is string && data.initials.size() >= 1 && data.initials.size() <= 4 &&
+        data.grade is string && data.grade.size() >= 1 && data.grade.size() <= 12 &&
+        data.club is string && data.club.size() >= 1 && data.club.size() <= 40 &&
+        data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 20 &&
+        data.vibeCheck is string && data.vibeCheck.size() <= 64 &&
+        data.periodStatus in ['In Class', 'Free Pd', 'Library', 'Unit Lunch'] &&
+        data.lunchLocation in ['Commons', 'Gym', 'Library', 'Outside Courtyard', 'Club Meeting', 'Extra Help'] &&
+        isValidOptionalString(data, 'libraryZoneId', 40) &&
+        data.streak is number && data.streak >= 0 && data.streak <= 5000 &&
+        data.streakSymbol in ['helmet', 'bolt', 'shield', 'flame'] &&
+        data.isNvnet is bool &&
+        data.ticTacToeWins is number && data.ticTacToeWins >= 0 && data.ticTacToeWins <= 100000 &&
+        isValidOptionalNumber(data, 'ticTacToeLosses', 0, 100000) &&
+        isValidOptionalNumber(data, 'ticTacToeDraws', 0, 100000) &&
+        data.wordStreak is number && data.wordStreak >= 0 && data.wordStreak <= 5000 &&
+        isValidOptionalString(data, 'wordleDateKey', 16) &&
+        (!('wordleSolved' in data) || data.wordleSolved is bool) &&
+        (!('onboardingComplete' in data) || data.onboardingComplete is bool) &&
+        data.totalPoints is number && data.totalPoints >= 0 && data.totalPoints <= 1000000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateAccount(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHomework(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'course', 'task', 'dueLabel', 'done', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'course', 'task', 'dueLabel', 'done', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.course is string && data.course.size() >= 1 && data.course.size() <= 60 &&
+        data.task is string && data.task.size() >= 1 && data.task.size() <= 240 &&
+        data.dueLabel is string && data.dueLabel.size() >= 1 && data.dueLabel.size() <= 40 &&
+        data.done is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChannel(data) {
+      return data.keys().hasAll(['id', 'visibility', 'name', 'kind', 'subtitle', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'visibility', 'name', 'kind', 'subtitle', 'periodLabel',
+          'quizTitle', 'quizDateLabel', 'quizDaysLeft', 'sosQuestion',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id.size() <= 64 &&
+        data.visibility == 'campus' &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 64 &&
+        data.kind in ['class', 'club', 'squad'] &&
+        data.subtitle is string && data.subtitle.size() >= 1 && data.subtitle.size() <= 120 &&
+        isValidOptionalString(data, 'periodLabel', 20) &&
+        isValidOptionalString(data, 'quizTitle', 100) &&
+        isValidOptionalString(data, 'quizDateLabel', 40) &&
+        isValidOptionalNumber(data, 'quizDaysLeft', 0, 365) &&
+        isValidOptionalString(data, 'sosQuestion', 120) &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSosVote(data) {
+      return data.keys().hasAll(['uid', 'channelId', 'choice', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'channelId', 'choice', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidId(data.channelId) && data.channelId.size() <= 64 &&
+        data.choice in ['yes', 'no', 'unsure'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFlipbookFrames(data) {
+      return !('flipbookFrames' in data) || (
+        data.flipbookFrames is list &&
+        data.flipbookFrames.size() <= 3 &&
+        (data.flipbookFrames.size() < 1 || (data.flipbookFrames[0] is string && data.flipbookFrames[0].size() <= 75000)) &&
+        (data.flipbookFrames.size() < 2 || (data.flipbookFrames[1] is string && data.flipbookFrames[1].size() <= 75000)) &&
+        (data.flipbookFrames.size() < 3 || (data.flipbookFrames[2] is string && data.flipbookFrames[2].size() <= 75000))
+      );
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll([
+          'id', 'channelId', 'senderId', 'senderName', 'senderInitials',
+          'senderColor', 'tier', 'kind', 'text', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'channelId', 'senderId', 'senderName', 'senderInitials',
+          'senderColor', 'senderFlair', 'tier', 'kind', 'text',
+          'viewDurationSec', 'keepUntilLabel', 'doodleDataUrl', 'flipbookFrames',
+          'memeImageSrc', 'memeTopText', 'memeBottomText', 'memeSticker',
+          'whisperDurationSec', 'whisperTranscript',
+          'hallwayFrom', 'hallwayTo', 'hallwayNote', 'hallwayWindow',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.channelId) &&
+        isValidId(data.senderId) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        data.senderInitials is string && data.senderInitials.size() >= 1 && data.senderInitials.size() <= 4 &&
+        data.senderColor is string && data.senderColor.size() >= 4 && data.senderColor.size() <= 20 &&
+        isValidOptionalString(data, 'senderFlair', 64) &&
+        data.tier in ['ephemeral', 'keep'] &&
+        data.kind in ['text', 'doodle', 'flipbook', 'meme', 'webcam', 'whisper', 'hallway'] &&
+        data.text is string && data.text.size() <= 1200 &&
+        isValidOptionalNumber(data, 'viewDurationSec', 1, 60) &&
+        isValidOptionalString(data, 'keepUntilLabel', 40) &&
+        isValidOptionalString(data, 'doodleDataUrl', 180000) &&
+        isValidFlipbookFrames(data) &&
+        isValidOptionalString(data, 'memeImageSrc', 180000) &&
+        isValidOptionalString(data, 'memeTopText', 120) &&
+        isValidOptionalString(data, 'memeBottomText', 120) &&
+        isValidOptionalString(data, 'memeSticker', 32) &&
+        isValidOptionalNumber(data, 'whisperDurationSec', 1, 60) &&
+        isValidOptionalString(data, 'whisperTranscript', 500) &&
+        isValidOptionalString(data, 'hallwayFrom', 80) &&
+        isValidOptionalString(data, 'hallwayTo', 80) &&
+        isValidOptionalString(data, 'hallwayNote', 200) &&
+        isValidOptionalString(data, 'hallwayWindow', 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReaction(data) {
+      return data.keys().hasAll(['uid', 'emoji', 'messageId', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'emoji', 'messageId', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.emoji is string && data.emoji.size() >= 1 && data.emoji.size() <= 16 &&
+        isValidId(data.messageId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPoll(data) {
+      return data.keys().hasAll(['id', 'visibility', 'question', 'closesLabel', 'optionIds', 'optionLabels', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'visibility', 'question', 'closesLabel', 'optionIds', 'optionLabels', 'createdBy', 'createdAt']) &&
+        isValidId(data.id) && data.id.size() <= 64 &&
+        data.visibility == 'campus' &&
+        data.question is string && data.question.size() >= 1 && data.question.size() <= 180 &&
+        data.closesLabel is string && data.closesLabel.size() >= 1 && data.closesLabel.size() <= 40 &&
+        data.optionIds is list && data.optionIds.size() >= 2 && data.optionIds.size() <= 6 &&
+        data.optionIds[0] is string && data.optionIds[0].size() <= 64 &&
+        data.optionLabels is list && data.optionLabels.size() == data.optionIds.size() &&
+        data.optionLabels[0] is string && data.optionLabels[0].size() <= 80 &&
+        isValidId(data.createdBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPollVote(data) {
+      return data.keys().hasAll(['uid', 'pollId', 'optionId', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'pollId', 'optionId', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        isValidId(data.pollId) && data.pollId.size() <= 64 &&
+        isValidId(data.optionId) && data.optionId.size() <= 64 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDirectThread(data) {
+      return data.keys().hasAll(['id', 'participants', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'participants', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) && data.id.size() <= 180 &&
+        data.participants is list && data.participants.size() == 2 &&
+        isValidId(data.participants[0]) &&
+        isValidId(data.participants[1]) &&
+        data.participants[0] != data.participants[1] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isDmParticipant(dmId) {
+      return exists(/databases/$(database)/documents/directMessages/$(dmId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/directMessages/$(dmId)).data.participants;
+    }
+
+    // ---- 1. Public Student Directory (No PII) ----
+    match /profiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid);
+      allow list: if isSignedIn() && existing().visibility == 'campus';
+      allow create: if isOwner(uid) &&
+        isValidId(uid) &&
+        isValidProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(uid) &&
+        isValidId(uid) &&
+        isValidProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'initials', 'grade', 'club', 'accentColor', 'vibeCheck',
+          'periodStatus', 'lunchLocation', 'libraryZoneId',
+          'streak', 'streakSymbol', 'ticTacToeWins', 'ticTacToeLosses',
+          'ticTacToeDraws', 'wordStreak', 'wordleDateKey', 'wordleSolved',
+          'onboardingComplete', 'totalPoints', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // ---- 2. Private Account PII (Owner Only) ----
+    match /users/{uid}/private/{docId} {
+      allow get: if isOwner(uid) && isValidId(uid) && isValidId(docId);
+      allow list: if false;
+      allow create: if isOwner(uid) &&
+        isValidId(uid) &&
+        docId == 'account' &&
+        isValidPrivateAccount(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(uid) &&
+        isValidId(uid) &&
+        docId == 'account' &&
+        isValidPrivateAccount(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ---- 3. Private Cross-Device Homework Checklist ----
+    match /users/{uid}/homework/{hwId} {
+      allow get: if isOwner(uid) && isValidId(uid) && isValidId(hwId);
+      allow list: if isOwner(uid) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(uid) &&
+        isValidId(uid) &&
+        isValidId(hwId) &&
+        isValidHomework(incoming()) &&
+        incoming().id == hwId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(uid) &&
+        isValidId(uid) &&
+        isValidId(hwId) &&
+        isValidHomework(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['course', 'task', 'dueLabel', 'done', 'updatedAt']);
+      allow delete: if isOwner(uid) && isValidId(uid) && isValidId(hwId);
+    }
+
+    // ---- 4. Shared Channels, SOS Votes, Messages & Reactions ----
+    match /channels/{channelId} {
+      allow get: if isSignedIn() && isValidId(channelId);
+      allow list: if isSignedIn() && existing().visibility == 'campus';
+      allow create: if isSignedIn() &&
+        isValidId(channelId) &&
+        isValidChannel(incoming()) &&
+        incoming().id == channelId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+
+      match /sosVotes/{uid} {
+        allow get: if isSignedIn() && isValidId(channelId) && isValidId(uid);
+        allow list: if isSignedIn() && existing().channelId == channelId;
+        allow create: if isOwner(uid) &&
+          isValidId(channelId) &&
+          isValidId(uid) &&
+          isValidSosVote(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().channelId == channelId &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/channels/$(channelId));
+        allow update: if isOwner(uid) &&
+          isValidId(channelId) &&
+          isValidId(uid) &&
+          isValidSosVote(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().channelId == existing().channelId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['choice', 'updatedAt']);
+        allow delete: if isOwner(uid) && isValidId(channelId) && isValidId(uid);
+      }
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(channelId) && isValidId(messageId);
+        allow list: if isSignedIn() && existing().channelId == channelId;
+        allow create: if isSignedIn() &&
+          isValidId(channelId) &&
+          isValidId(messageId) &&
+          isValidMessage(incoming()) &&
+          incoming().id == messageId &&
+          incoming().channelId == channelId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/channels/$(channelId));
+        allow update: if isSignedIn() &&
+          isValidId(channelId) &&
+          isValidId(messageId) &&
+          isValidMessage(incoming()) &&
+          existing().senderId == request.auth.uid &&
+          incoming().id == existing().id &&
+          incoming().channelId == existing().channelId &&
+          incoming().senderId == existing().senderId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'keepUntilLabel', 'text', 'updatedAt']);
+        allow delete: if isSignedIn() &&
+          isValidId(channelId) &&
+          isValidId(messageId) &&
+          existing().senderId == request.auth.uid;
+
+        match /reactions/{reactionId} {
+          allow get: if isSignedIn() && isValidId(channelId) && isValidId(messageId) && isValidId(reactionId);
+          allow list: if isSignedIn() && existing().messageId == messageId;
+          allow create: if isSignedIn() &&
+            isValidId(channelId) &&
+            isValidId(messageId) &&
+            isValidId(reactionId) &&
+            isValidReaction(incoming()) &&
+            incoming().uid == request.auth.uid &&
+            incoming().messageId == messageId &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/channels/$(channelId)/messages/$(messageId));
+          allow update: if false;
+          allow delete: if isSignedIn() &&
+            isValidId(channelId) &&
+            isValidId(messageId) &&
+            isValidId(reactionId) &&
+            existing().uid == request.auth.uid;
+        }
+      }
+    }
+
+    // ---- 5. Daily Campus Polls & Per-User Votes ----
+    match /polls/{pollId} {
+      allow get: if isSignedIn() && isValidId(pollId);
+      allow list: if isSignedIn() && existing().visibility == 'campus';
+      allow create: if isSignedIn() &&
+        isValidId(pollId) &&
+        isValidPoll(incoming()) &&
+        incoming().id == pollId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+
+      match /votes/{uid} {
+        allow get: if isSignedIn() && isValidId(pollId) && isValidId(uid);
+        allow list: if isSignedIn() && existing().pollId == pollId;
+        allow create: if isOwner(uid) &&
+          isValidId(pollId) &&
+          isValidId(uid) &&
+          isValidPollVote(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().pollId == pollId &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/polls/$(pollId));
+        allow update: if isOwner(uid) &&
+          isValidId(pollId) &&
+          isValidId(uid) &&
+          isValidPollVote(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().pollId == existing().pollId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['optionId', 'updatedAt']);
+        allow delete: if isOwner(uid) && isValidId(pollId) && isValidId(uid);
+      }
+    }
+
+    // ---- 6. Private 1:1 Direct Message Threads ----
+    match /directMessages/{dmId} {
+      allow get: if isSignedIn() && isValidId(dmId) && request.auth.uid in existing().participants;
+      allow list: if isSignedIn() && request.auth.uid in existing().participants;
+      allow create: if isSignedIn() &&
+        isValidId(dmId) &&
+        isValidDirectThread(incoming()) &&
+        incoming().id == dmId &&
+        request.auth.uid in incoming().participants &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidId(dmId) &&
+        isValidDirectThread(incoming()) &&
+        request.auth.uid in existing().participants &&
+        incoming().id == existing().id &&
+        incoming().participants == existing().participants &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(dmId) && isValidId(messageId) && isDmParticipant(dmId);
+        allow list: if isSignedIn() && existing().channelId == dmId && isDmParticipant(dmId);
+        allow create: if isSignedIn() &&
+          isValidId(dmId) &&
+          isValidId(messageId) &&
+          isValidMessage(incoming()) &&
+          incoming().id == messageId &&
+          incoming().channelId == dmId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isDmParticipant(dmId);
+        allow update: if isSignedIn() &&
+          isValidId(dmId) &&
+          isValidId(messageId) &&
+          isValidMessage(incoming()) &&
+          existing().senderId == request.auth.uid &&
+          incoming().id == existing().id &&
+          incoming().channelId == existing().channelId &&
+          incoming().senderId == existing().senderId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'keepUntilLabel', 'text', 'updatedAt']) &&
+          isDmParticipant(dmId);
+        allow delete: if isSignedIn() &&
+          isValidId(dmId) &&
+          isValidId(messageId) &&
+          existing().senderId == request.auth.uid &&
+          isDmParticipant(dmId);
+      }
+    }
+  }
+}

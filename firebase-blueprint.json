@@ -1,0 +1,229 @@
+{
+  "entities": {
+    "StudentPublicProfile": {
+      "title": "StudentPublicProfile",
+      "description": "Public campus-visible profile for NVD Hub (no email/PII stored here).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visibility": { "type": "string", "enum": ["campus"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "initials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "grade": { "type": "string", "minLength": 1, "maxLength": 12 },
+        "club": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "accentColor": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "vibeCheck": { "type": "string", "maxLength": 64 },
+        "periodStatus": { "type": "string", "enum": ["In Class", "Free Pd", "Library", "Unit Lunch"] },
+        "lunchLocation": { "type": "string", "enum": ["Commons", "Gym", "Library", "Outside Courtyard", "Club Meeting", "Extra Help"] },
+        "libraryZoneId": { "type": "string", "maxLength": 40 },
+        "streak": { "type": "number" },
+        "streakSymbol": { "type": "string", "enum": ["helmet", "bolt", "shield", "flame"] },
+        "isNvnet": { "type": "boolean" },
+        "ticTacToeWins": { "type": "number" },
+        "ticTacToeLosses": { "type": "number" },
+        "ticTacToeDraws": { "type": "number" },
+        "wordStreak": { "type": "number" },
+        "wordleDateKey": { "type": "string", "maxLength": 16 },
+        "wordleSolved": { "type": "boolean" },
+        "onboardingComplete": { "type": "boolean" },
+        "totalPoints": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "visibility", "name", "initials", "grade", "club", "accentColor", "vibeCheck", "periodStatus", "lunchLocation", "streak", "streakSymbol", "isNvnet", "ticTacToeWins", "wordStreak", "totalPoints", "createdAt", "updatedAt"]
+    },
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Private PII account metadata strictly readable and writable by the owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "HomeworkItem": {
+      "title": "HomeworkItem",
+      "description": "Private student homework checklist item synced across their devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "course": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "task": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "dueLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "done": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "course", "task", "dueLabel", "done", "createdAt", "updatedAt"]
+    },
+    "Channel": {
+      "title": "Channel",
+      "description": "Shared NVD class, club, or squad channel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visibility": { "type": "string", "enum": ["campus"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "kind": { "type": "string", "enum": ["class", "club", "squad"] },
+        "subtitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "periodLabel": { "type": "string", "maxLength": 20 },
+        "quizTitle": { "type": "string", "maxLength": 100 },
+        "quizDateLabel": { "type": "string", "maxLength": 40 },
+        "quizDaysLeft": { "type": "number" },
+        "sosQuestion": { "type": "string", "maxLength": 120 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "visibility", "name", "kind", "subtitle", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SosVote": {
+      "title": "SosVote",
+      "description": "Per-user vote for a class channel's HW SOS poll.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "choice": { "type": "string", "enum": ["yes", "no", "unsure"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "channelId", "choice", "updatedAt"]
+    },
+    "ChannelMessage": {
+      "title": "ChannelMessage",
+      "description": "Real-time message or disappearing snap inside a shared channel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderInitials": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "senderColor": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "senderFlair": { "type": "string", "maxLength": 64 },
+        "tier": { "type": "string", "enum": ["ephemeral", "keep"] },
+        "kind": { "type": "string", "enum": ["text", "doodle", "flipbook", "meme", "webcam", "whisper", "hallway"] },
+        "text": { "type": "string", "maxLength": 1200 },
+        "viewDurationSec": { "type": "number" },
+        "keepUntilLabel": { "type": "string", "maxLength": 40 },
+        "doodleDataUrl": { "type": "string", "maxLength": 180000 },
+        "flipbookFrames": { "type": "array" },
+        "memeImageSrc": { "type": "string", "maxLength": 180000 },
+        "memeTopText": { "type": "string", "maxLength": 120 },
+        "memeBottomText": { "type": "string", "maxLength": 120 },
+        "memeSticker": { "type": "string", "maxLength": 32 },
+        "whisperDurationSec": { "type": "number" },
+        "whisperTranscript": { "type": "string", "maxLength": 500 },
+        "hallwayFrom": { "type": "string", "maxLength": 80 },
+        "hallwayTo": { "type": "string", "maxLength": 80 },
+        "hallwayNote": { "type": "string", "maxLength": 200 },
+        "hallwayWindow": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "channelId", "senderId", "senderName", "senderInitials", "senderColor", "tier", "kind", "text", "createdAt", "updatedAt"]
+    },
+    "MessageReaction": {
+      "title": "MessageReaction",
+      "description": "Individual user emoji reaction document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "emoji": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "messageId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "emoji", "messageId", "createdAt"]
+    },
+    "DailyPoll": {
+      "title": "DailyPoll",
+      "description": "Shared daily school-wide poll metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visibility": { "type": "string", "enum": ["campus"] },
+        "question": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "closesLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "optionIds": { "type": "array" },
+        "optionLabels": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "visibility", "question", "closesLabel", "optionIds", "optionLabels", "createdBy", "createdAt"]
+    },
+    "PollVote": {
+      "title": "PollVote",
+      "description": "Per-user vote inside the daily school poll.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pollId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "optionId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "pollId", "optionId", "updatedAt"]
+    },
+    "DirectThread": {
+      "title": "DirectThread",
+      "description": "1:1 direct message thread accessible only by its two participants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 180, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participants": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participants", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/StudentPublicProfile" },
+      "description": "Public campus student profiles (no emails/PII)."
+    },
+    "/users/{uid}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateAccount" },
+      "description": "Private PII account info restricted to owner."
+    },
+    "/users/{uid}/homework/{hwId}": {
+      "schema": { "$ref": "#/entities/HomeworkItem" },
+      "description": "Private cross-device homework checklist per user."
+    },
+    "/channels/{channelId}": {
+      "schema": { "$ref": "#/entities/Channel" },
+      "description": "Shared class, club, and squad channels."
+    },
+    "/channels/{channelId}/sosVotes/{uid}": {
+      "schema": { "$ref": "#/entities/SosVote" },
+      "description": "One HW SOS vote per student per channel."
+    },
+    "/channels/{channelId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChannelMessage" },
+      "description": "Shared channel messages and snaps."
+    },
+    "/channels/{channelId}/messages/{messageId}/reactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/MessageReaction" },
+      "description": "Per-user reactions on channel messages."
+    },
+    "/polls/{pollId}": {
+      "schema": { "$ref": "#/entities/DailyPoll" },
+      "description": "Shared daily campus poll definitions."
+    },
+    "/polls/{pollId}/votes/{uid}": {
+      "schema": { "$ref": "#/entities/PollVote" },
+      "description": "One vote per user per poll."
+    },
+    "/directMessages/{dmId}": {
+      "schema": { "$ref": "#/entities/DirectThread" },
+      "description": "Two-participant direct message threads."
+    },
+    "/directMessages/{dmId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChannelMessage" },
+      "description": "Private 1:1 messages accessible only to the two participants."
+    }
+  }
+}

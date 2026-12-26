@@ -1,0 +1,6 @@
+{
+  "name": "NVD Hub",
+  "description": "Laptop-first disappearing chat, class utilities, and study hub for Northern Valley Regional High School at Demarest.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
