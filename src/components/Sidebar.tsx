@@ -12,6 +12,7 @@ import {
   Cloud,
   GraduationCap,
   LogOut,
+  UserPlus,
 } from 'lucide-react';
 import type { Channel, PeriodStatus, StudentProfile } from '../types/nvd';
 import { clampVibeCheck, filterProfilesByGrade } from '../utils/nvdLogic';
@@ -27,6 +28,7 @@ interface SidebarProps {
   onOpenTimeCapsule: () => void;
   onOpenLibraryMap: () => void;
   onOpenDirectory: () => void;
+  onOpenAddFriends: () => void;
   onEditProfile: () => void;
   isLiveSync: boolean;
   onOpenAuth: () => void;
@@ -50,6 +52,7 @@ export function Sidebar({
   onOpenTimeCapsule,
   onOpenLibraryMap,
   onOpenDirectory,
+  onOpenAddFriends,
   onEditProfile,
   isLiveSync,
   onOpenAuth,
@@ -232,7 +235,15 @@ export function Sidebar({
         <section>
           <div className="px-2 pb-1.5 flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
             <span>{gradeScope === 'mine' ? `Classmates · ${currentUser.grade}` : 'All Grades'}</span>
-            <span className="tabular-nums font-mono">{filteredFriends.length}</span>
+            <button
+              type="button"
+              onClick={onOpenAddFriends}
+              aria-label="Add friends with verification code"
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-500 transition-colors"
+            >
+              <UserPlus className="w-3 h-3" />
+              Add Friends
+            </button>
           </div>
           <div className="px-1 pb-2 flex items-center gap-1" role="tablist" aria-label="Filter sidebar classmates">
             <button
@@ -340,6 +351,14 @@ export function Sidebar({
             Campus Tools
           </div>
           <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={onOpenAddFriends}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[13px] text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-[#1A202E] transition-colors whitespace-nowrap"
+            >
+              <UserPlus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span>Add Friends</span>
+            </button>
             <button
               type="button"
               onClick={onOpenDirectory}

@@ -10,9 +10,15 @@ import {
   evaluateWordGuess,
   filterProfilesByGrade,
   formatAuthErrorMessage,
+  formatCodeExpiry,
   formatCountdown,
+  generateVerificationCode,
   getGradeShortLabel,
+  getInviteCodeStatus,
+  INVITE_CODE_TTL_MS,
   isValidNvnetEmail,
+  isValidVerificationCodeFormat,
+  normalizeVerificationCode,
   pickTicTacToeBotMove,
 } from './nvdLogic';
 
@@ -137,4 +143,39 @@ test('computeInitials and formatAuthErrorMessage handle edge cases cleanly', () 
     formatAuthErrorMessage(new Error('Firebase: Error (auth/popup-blocked).')),
     /blocked/
   );
+});
+
+test('generateVerificationCode produces unique well-formatted codes', () => {
+  const seen = new Set<string>();
+  for (let i = 0; i < 100; i++) {
+    const code = generateVerificationCode();
+    assert.match(code, /^NVD-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
+    seen.add(code);
+  }
+  assert.equal(seen.size, 100);
+});
+
+test('verification code normalization and format validation work cleanly', () => {
+  assert.equal(normalizeVerificationCode('  nvd-7k4m-9p2q  '), 'NVD-7K4M-9P2Q');
+  assert.equal(isValidVerificationCodeFormat('nvd-7k4m-9p2q'), true);
+  assert.equal(isValidVerificationCodeFormat('abc'), false);
+  assert.equal(isValidVerificationCodeFormat('NVD_INVALID!'), false);
+});
+
+test('getInviteCodeStatus enforces single-use and exact 24-hour expiry', () => {
+  const created = 1_000_000;
+  assert.equal(getInviteCodeStatus({ used: false, createdAtMs: created }, created + 1000), 'active');
+  assert.equal(
+    getInviteCodeStatus({ used: false, createdAtMs: created }, created + INVITE_CODE_TTL_MS - 1),
+    'active'
+  );
+  assert.equal(
+    getInviteCodeStatus({ used: false, createdAtMs: created }, created + INVITE_CODE_TTL_MS),
+    'expired'
+  );
+  assert.equal(getInviteCodeStatus({ used: true, createdAtMs: created }, created + 1000), 'used');
+
+  assert.equal(formatCodeExpiry(created + INVITE_CODE_TTL_MS, created + 30 * 60000), '23h 30m left');
+  assert.equal(formatCodeExpiry(created + 15 * 60000, created), '15m left');
+  assert.equal(formatCodeExpiry(created - 1000, created), 'Expired');
 });

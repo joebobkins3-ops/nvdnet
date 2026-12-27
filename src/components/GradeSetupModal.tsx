@@ -1,6 +1,13 @@
 import React, { useState } from 'react';
-import { Check, GraduationCap, X } from 'lucide-react';
-import { AVATAR_COLORS, CLUB_PRESETS, computeInitials, NVD_GRADE_OPTIONS } from '../utils/nvdLogic';
+import { Check, GraduationCap, KeyRound, X } from 'lucide-react';
+import {
+  AVATAR_COLORS,
+  CLUB_PRESETS,
+  computeInitials,
+  isValidVerificationCodeFormat,
+  normalizeVerificationCode,
+  NVD_GRADE_OPTIONS,
+} from '../utils/nvdLogic';
 
 interface GradeSetupModalProps {
   mode: 'onboarding' | 'edit';
@@ -8,8 +15,17 @@ interface GradeSetupModalProps {
   initialGrade: string;
   initialClub: string;
   initialColor: string;
+  requireVerificationCode?: boolean;
+  isBootstrapOwner?: boolean;
   busy?: boolean;
-  onSave: (profile: { name: string; grade: string; club: string; accentColor: string }) => void;
+  serverError?: string | null;
+  onSave: (profile: {
+    name: string;
+    grade: string;
+    club: string;
+    accentColor: string;
+    verificationCode: string;
+  }) => void;
   onClose?: () => void;
 }
 
@@ -19,7 +35,10 @@ export function GradeSetupModal({
   initialGrade,
   initialClub,
   initialColor,
+  requireVerificationCode = false,
+  isBootstrapOwner = false,
   busy = false,
+  serverError = null,
   onSave,
   onClose,
 }: GradeSetupModalProps) {
@@ -29,6 +48,7 @@ export function GradeSetupModal({
   );
   const [club, setClub] = useState(initialClub || 'Norsemen');
   const [accentColor, setAccentColor] = useState(initialColor || AVATAR_COLORS[0]);
+  const [verificationCode, setVerificationCode] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const previewInitials = computeInitials(name || 'NVD Student');
@@ -40,12 +60,27 @@ export function GradeSetupModal({
       setValidationError('Please enter at least 2 characters for your display name.');
       return;
     }
+    const normalizedCode = normalizeVerificationCode(verificationCode);
+    if (mode === 'onboarding' && requireVerificationCode && !isBootstrapOwner) {
+      if (!normalizedCode) {
+        setValidationError('Please enter a verification code from a friend who already has an account.');
+        return;
+      }
+      if (!isValidVerificationCodeFormat(normalizedCode)) {
+        setValidationError('Invalid code format. Verification codes look like NVD-7K4M-9P2Q.');
+        return;
+      }
+    } else if (mode === 'onboarding' && normalizedCode && !isValidVerificationCodeFormat(normalizedCode)) {
+      setValidationError('Invalid code format. Verification codes look like NVD-7K4M-9P2Q.');
+      return;
+    }
     setValidationError(null);
     onSave({
       name: trimmedName.slice(0, 80),
       grade,
       club: club.trim().slice(0, 40) || 'Norsemen',
       accentColor,
+      verificationCode: normalizedCode,
     });
   };
 
@@ -99,6 +134,34 @@ export function GradeSetupModal({
               </div>
             </div>
           </div>
+
+          {/* Verification code input (required on sign-up) */}
+          {mode === 'onboarding' && requireVerificationCode && (
+            <div className="space-y-1.5 p-3.5 rounded-lg bg-slate-50 dark:bg-[#191F2E] border border-blue-500/30">
+              <label
+                htmlFor="nvd-verification-code"
+                className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-blue-500" />
+                {isBootstrapOwner ? 'Verification code (optional for owner setup)' : 'Friend verification code'}
+              </label>
+              <input
+                id="nvd-verification-code"
+                type="text"
+                value={verificationCode}
+                onChange={(e) => setVerificationCode(e.target.value.toUpperCase())}
+                maxLength={24}
+                placeholder="NVD-7K4M-9P2Q"
+                autoComplete="off"
+                className="w-full px-3 py-2 font-mono text-sm tracking-wider uppercase rounded-lg border border-slate-300 dark:border-[#2E374D] bg-white dark:bg-[#111520] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                {isBootstrapOwner
+                  ? 'First-account owner setup: leave blank to initialize the hub, then generate single-use 24h codes for friends inside Add Friends.'
+                  : 'Ask a friend with an NVD Hub account to generate a code in Add Friends. Codes work once and expire after 24 hours.'}
+              </p>
+            </div>
+          )}
 
           {/* Display name */}
           <div className="space-y-1.5">
@@ -201,9 +264,12 @@ export function GradeSetupModal({
             </div>
           </fieldset>
 
-          {validationError && (
-            <div className="rounded-md bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-600 dark:text-red-300">
-              {validationError}
+          {(validationError || serverError) && (
+            <div
+              role="alert"
+              className="rounded-md bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-600 dark:text-red-300"
+            >
+              {validationError || serverError}
             </div>
           )}
 

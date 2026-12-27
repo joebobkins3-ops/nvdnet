@@ -13,6 +13,7 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebaseClient';
@@ -20,6 +21,7 @@ import type {
   Channel,
   DailyPoll,
   HomeworkItem,
+  InviteCodeRecord,
   LunchLocation,
   Message,
   MessageTier,
@@ -27,7 +29,14 @@ import type {
   StudentProfile,
 } from '../types/nvd';
 import { getTodayKey } from '../data/seedData';
-import { clampVibeCheck, isValidNvnetEmail } from '../utils/nvdLogic';
+import {
+  clampVibeCheck,
+  generateVerificationCode,
+  INVITE_CODE_TTL_MS,
+  isValidNvnetEmail,
+  isValidVerificationCodeFormat,
+  normalizeVerificationCode,
+} from '../utils/nvdLogic';
 
 // Verbatim constraints mirrored from firebase-blueprint.json
 const LIMITS = {
@@ -120,6 +129,8 @@ export interface LiveProfileRecord extends StudentProfile {
   wordleDateKey: string;
   wordleSolved: boolean;
   onboardingComplete: boolean;
+  verifiedByCode?: string;
+  invitedByUid?: string;
   totalPoints: number;
 }
 
@@ -171,6 +182,8 @@ export async function ensureUserAccount(user: User): Promise<void> {
         wordleDateKey: getTodayKey(),
         wordleSolved: false,
         onboardingComplete: false,
+        verifiedByCode: '',
+        invitedByUid: '',
         totalPoints: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -179,6 +192,54 @@ export async function ensureUserAccount(user: User): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `profiles/${uid}`);
   }
+}
+
+function mapProfileDoc(data: Record<string, unknown>): LiveProfileRecord {
+  return {
+    id: String(data.uid || ''),
+    uid: String(data.uid || ''),
+    name: String(data.name || 'Student'),
+    handle: String(data.name || 'student').toLowerCase().replace(/\s+/g, '.'),
+    email: '',
+    grade: String(data.grade || "'28"),
+    club: String(data.club || 'Norsemen'),
+    initials: String(data.initials || 'NV'),
+    accentColor: String(data.accentColor || '#3b82f6'),
+    vibeCheck: String(data.vibeCheck || 'Online on NVD Hub'),
+    periodStatus: (data.periodStatus as PeriodStatus) || 'In Class',
+    lunchLocation: (data.lunchLocation as LunchLocation) || 'Commons',
+    libraryZoneId: String(data.libraryZoneId || ''),
+    streak: Number(data.streak ?? 1),
+    streakSymbol: (data.streakSymbol as StudentProfile['streakSymbol']) || 'helmet',
+    ticTacToeWins: Number(data.ticTacToeWins ?? 0),
+    ticTacToeLosses: Number(data.ticTacToeLosses ?? 0),
+    ticTacToeDraws: Number(data.ticTacToeDraws ?? 0),
+    wordStreak: Number(data.wordStreak ?? 0),
+    wordleDateKey: String(data.wordleDateKey || getTodayKey()),
+    wordleSolved: Boolean(data.wordleSolved),
+    onboardingComplete: Boolean(data.onboardingComplete),
+    verifiedByCode: typeof data.verifiedByCode === 'string' ? data.verifiedByCode : '',
+    invitedByUid: typeof data.invitedByUid === 'string' ? data.invitedByUid : '',
+    totalPoints: Number(data.totalPoints ?? 0),
+  };
+}
+
+export function subscribeMyProfile(
+  uid: string,
+  onData: (profile: LiveProfileRecord | null) => void
+): Unsubscribe {
+  const path = `profiles/${uid}`;
+  return onSnapshot(
+    doc(db, 'profiles', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(mapProfileDoc(snap.data()));
+    },
+    (error) => handleFirestoreError(error, OperationType.GET, path)
+  );
 }
 
 const STARTER_CHANNELS = [
@@ -753,5 +814,203 @@ export async function deleteHomeworkLive(uid: string, id: string): Promise<void>
     await deleteDoc(doc(db, path));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeMyInviteCodes(
+  uid: string,
+  onData: (codes: InviteCodeRecord[]) => void
+): Unsubscribe {
+  const path = 'inviteCodes';
+  const q = query(collection(db, path), where('createdByUid', '==', uid), limit(40));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const records: InviteCodeRecord[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          code: String(data.code || d.id),
+          createdByUid: String(data.createdByUid || ''),
+          createdByName: String(data.createdByName || 'Student'),
+          createdByGrade: String(data.createdByGrade || "'28"),
+          used: Boolean(data.used),
+          usedByUid: String(data.usedByUid || ''),
+          usedByName: String(data.usedByName || ''),
+          createdAtMs: timestampToMs(data.createdAt),
+          expiresAtMs: timestampToMs(data.expiresAt),
+          usedAtMs: data.usedAt ? timestampToMs(data.usedAt) : undefined,
+        };
+      });
+      records.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(records);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function createInviteCodeLive(creator: {
+  uid: string;
+  name: string;
+  grade: string;
+}): Promise<InviteCodeRecord> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const code = generateVerificationCode();
+    const ref = doc(db, 'inviteCodes', code);
+    try {
+      const existing = await getDoc(ref);
+      if (existing.exists()) continue;
+      const nowMs = Date.now();
+      const expiresAtMs = nowMs + INVITE_CODE_TTL_MS;
+      await setDoc(ref, {
+        code,
+        createdByUid: creator.uid,
+        createdByName: clampStr(creator.name || 'Student', LIMITS.NAME),
+        createdByGrade: clampStr(creator.grade || "'28", LIMITS.GRADE),
+        used: false,
+        usedByUid: '',
+        usedByName: '',
+        createdAt: serverTimestamp(),
+        expiresAt: Timestamp.fromMillis(expiresAtMs),
+      });
+      return {
+        code,
+        createdByUid: creator.uid,
+        createdByName: creator.name,
+        createdByGrade: creator.grade,
+        used: false,
+        usedByUid: '',
+        usedByName: '',
+        createdAtMs: nowMs,
+        expiresAtMs,
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `inviteCodes/${code}`);
+    }
+  }
+  throw new Error('Could not generate a unique verification code. Please try again.');
+}
+
+export async function revokeInviteCodeLive(code: string): Promise<void> {
+  const normalized = normalizeVerificationCode(code);
+  const path = `inviteCodes/${normalized}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function completeOnboardingWithCodeLive(params: {
+  uid: string;
+  userEmail: string | null;
+  name: string;
+  initials: string;
+  grade: string;
+  club: string;
+  accentColor: string;
+  verificationCode: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const isBootstrapOwner =
+    (params.userEmail || '').toLowerCase() === 'joebobkins3@gmail.com';
+  const normalizedCode = normalizeVerificationCode(params.verificationCode);
+
+  const profileRef = doc(db, 'profiles', params.uid);
+  const cleanName = clampStr(params.name.trim() || 'NVD Student', LIMITS.NAME);
+  const cleanInitials = clampStr(params.initials || getInitials(cleanName), LIMITS.INITIALS);
+  const cleanGrade = clampStr(params.grade.trim() || "'28", LIMITS.GRADE);
+  const cleanClub = clampStr(params.club.trim() || 'Norsemen', LIMITS.CLUB);
+  const cleanColor = clampStr(params.accentColor || '#3b82f6', 20);
+
+  if (isBootstrapOwner && !normalizedCode) {
+    try {
+      await updateDoc(profileRef, {
+        name: cleanName,
+        initials: cleanInitials,
+        grade: cleanGrade,
+        club: cleanClub,
+        accentColor: cleanColor,
+        onboardingComplete: true,
+        verifiedByCode: '',
+        invitedByUid: '',
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `profiles/${params.uid}`);
+    }
+  }
+
+  if (!normalizedCode) {
+    return {
+      ok: false,
+      error: 'Enter a verification code from a friend who already has an NVD Hub account.',
+    };
+  }
+  if (!isValidVerificationCodeFormat(normalizedCode)) {
+    return {
+      ok: false,
+      error: 'Invalid code format. Codes look like NVD-7K4M-9P2Q.',
+    };
+  }
+
+  const inviteRef = doc(db, 'inviteCodes', normalizedCode);
+  try {
+    const snap = await getDoc(inviteRef);
+    if (!snap.exists()) {
+      return {
+        ok: false,
+        error: 'Code not found. Double-check the characters or ask your friend for a new code.',
+      };
+    }
+    const data = snap.data();
+    if (data.used) {
+      return {
+        ok: false,
+        error: 'This code was already used. Each code only works once — ask for a fresh code.',
+      };
+    }
+    if (data.createdByUid === params.uid) {
+      return {
+        ok: false,
+        error: 'You cannot redeem your own verification code.',
+      };
+    }
+    const createdAtMs = timestampToMs(data.createdAt);
+    if (Date.now() >= createdAtMs + INVITE_CODE_TTL_MS) {
+      return {
+        ok: false,
+        error: 'This code expired (codes last 24 hours). Ask your friend to generate a new one.',
+      };
+    }
+
+    const batch = writeBatch(db);
+    batch.update(inviteRef, {
+      used: true,
+      usedByUid: params.uid,
+      usedByName: cleanName,
+      usedAt: serverTimestamp(),
+    });
+    batch.update(profileRef, {
+      name: cleanName,
+      initials: cleanInitials,
+      grade: cleanGrade,
+      club: cleanClub,
+      accentColor: cleanColor,
+      onboardingComplete: true,
+      verifiedByCode: normalizedCode,
+      invitedByUid: String(data.createdByUid || ''),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return { ok: true };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes('permission-denied') || msg.includes('PERMISSION_DENIED')) {
+      return {
+        ok: false,
+        error: 'Verification code could not be redeemed (it may have just expired or been used).',
+      };
+    }
+    handleFirestoreError(error, OperationType.WRITE, `inviteCodes/${normalizedCode}`);
   }
 }

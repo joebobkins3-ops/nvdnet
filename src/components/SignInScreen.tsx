@@ -96,7 +96,7 @@ export function SignInScreen({
               </div>
               <h2 className="text-xl font-bold tracking-tight">Join NVD Hub</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Next, you&apos;ll choose your graduating class year and club flair so classmates can recognize you.
+                Next, enter a single-use 24-hour verification code from a friend with an account and choose your graduating class year.
               </p>
             </div>
 

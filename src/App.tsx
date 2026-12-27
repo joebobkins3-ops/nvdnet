@@ -5,6 +5,7 @@ import {
   Cloud,
   Footprints,
   Gamepad2,
+  LogOut,
   Moon,
   PanelRightOpen,
   PenTool,
@@ -20,6 +21,7 @@ import type {
   DailyPoll,
   GameLeaderboardEntry,
   HomeworkItem,
+  InviteCodeRecord,
   LibraryZone,
   LunchLocation,
   Message,
@@ -36,15 +38,20 @@ import {
   addHomeworkLive,
   castPollVoteLive,
   castSosVoteLive,
+  completeOnboardingWithCodeLive,
+  createInviteCodeLive,
   deleteHomeworkLive,
   ensureDirectThread,
   ensureStarterCampusData,
   ensureUserAccount,
   makeDmThreadId,
+  revokeInviteCodeLive,
   sendMessageLive,
   subscribeChannels,
   subscribeHomeworkLive,
   subscribeMessages,
+  subscribeMyInviteCodes,
+  subscribeMyProfile,
   subscribePoll,
   subscribePollVotes,
   subscribeProfiles,
@@ -54,7 +61,13 @@ import {
   updateProfilePatchLive,
   type LiveProfileRecord,
 } from './services/nvdFirestore';
-import { computeInitials, DEMO_SCHOOL_START_SECONDS, formatAuthErrorMessage } from './utils/nvdLogic';
+import {
+  computeInitials,
+  DEMO_SCHOOL_START_SECONDS,
+  formatAuthErrorMessage,
+  generateVerificationCode,
+  INVITE_CODE_TTL_MS,
+} from './utils/nvdLogic';
 import { Sidebar } from './components/Sidebar';
 import { ChannelTopWidgets } from './components/ChannelTopWidgets';
 import { MessageBubble } from './components/MessageBubble';
@@ -69,6 +82,7 @@ import { AuthGateModal } from './components/AuthGateModal';
 import { SignInScreen } from './components/SignInScreen';
 import { GradeSetupModal } from './components/GradeSetupModal';
 import { GradeDirectoryModal } from './components/GradeDirectoryModal';
+import { AddFriendsModal } from './components/AddFriendsModal';
 
 function loadInitialState(): NvdHubState {
   const saved = nvdStorage.load();
@@ -103,10 +117,18 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [profileSaving, setProfileSaving] = useState(false);
+  const [onboardingError, setOnboardingError] = useState<string | null>(null);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [addFriendsOpen, setAddFriendsOpen] = useState(false);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [previewInviteCodes, setPreviewInviteCodes] = useState<InviteCodeRecord[]>([]);
 
   // Live Firestore state (active only when signed in via Google)
+  const [liveMyProfile, setLiveMyProfile] = useState<LiveProfileRecord | null>(null);
+  const [liveMyProfileLoaded, setLiveMyProfileLoaded] = useState(false);
+  const [liveInviteCodes, setLiveInviteCodes] = useState<InviteCodeRecord[]>([]);
   const [liveProfiles, setLiveProfiles] = useState<LiveProfileRecord[]>([]);
   const [liveChannels, setLiveChannels] = useState<Channel[]>([]);
   const [liveMessages, setLiveMessages] = useState<Message[]>([]);
@@ -147,24 +169,40 @@ export default function App() {
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const isLive = Boolean(authReady && fbUser);
   const liveUid = fbUser?.uid ?? null;
-  const [liveProfilesLoaded, setLiveProfilesLoaded] = useState(false);
+  const isVerifiedLive = Boolean(isLive && liveMyProfile?.onboardingComplete);
+  const isBootstrapOwner = (fbUser?.email || '').toLowerCase() === 'joebobkins3@gmail.com';
 
-  // Listen to Firebase Auth state
+  // Listen to Firebase Auth state (only bootstrap the user's own account stub here)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFbUser(user);
       if (user) {
+        setLiveMyProfileLoaded(false);
         try {
           await ensureUserAccount(user);
-          await ensureStarterCampusData(user.uid);
         } catch (err) {
           console.error('Failed to bootstrap account:', err);
         }
+      } else {
+        setLiveMyProfile(null);
+        setLiveMyProfileLoaded(false);
+        setLiveInviteCodes([]);
       }
       setAuthReady(true);
     });
     return unsub;
   }, []);
+
+  // Subscribe to the signed-in user's own profile document (allowed prior to code redemption)
+  useEffect(() => {
+    if (!isLive || !liveUid) return;
+    setLiveMyProfileLoaded(false);
+    const unsub = subscribeMyProfile(liveUid, (profile) => {
+      setLiveMyProfile(profile);
+      setLiveMyProfileLoaded(true);
+    });
+    return unsub;
+  }, [isLive, liveUid]);
 
   // Persist local preview state & theme preferences
   useEffect(() => {
@@ -181,13 +219,14 @@ export default function App() {
     document.documentElement.classList.toggle('low-bandwidth', state.lowBandwidth);
   }, [state.lowBandwidth]);
 
-  // Subscribe to campus-wide live collections once authenticated
+  // Subscribe to campus-wide live collections strictly AFTER verification code onboarding
   useEffect(() => {
-    if (!isLive || !liveUid) return;
-    setLiveProfilesLoaded(false);
+    if (!isVerifiedLive || !liveUid) return;
+    void ensureStarterCampusData(liveUid).catch((err) => {
+      console.error('Failed to ensure starter campus data:', err);
+    });
     const unsubProfiles = subscribeProfiles((rows) => {
       setLiveProfiles(rows);
-      setLiveProfilesLoaded(true);
     });
     const unsubChannels = subscribeChannels(setLiveChannels);
     const unsubPoll = subscribePoll('poll-daily-1', setLivePollMeta);
@@ -196,28 +235,30 @@ export default function App() {
       setLivePollUserChoice(userOpt);
     });
     const unsubHomework = subscribeHomeworkLive(liveUid, setLiveHomework);
+    const unsubInvites = subscribeMyInviteCodes(liveUid, setLiveInviteCodes);
     return () => {
       unsubProfiles();
       unsubChannels();
       unsubPoll();
       unsubPollVotes();
       unsubHomework();
+      unsubInvites();
     };
-  }, [isLive, liveUid]);
+  }, [isVerifiedLive, liveUid]);
 
   // Subscribe to active channel or DM thread messages
   useEffect(() => {
-    if (!isLive || !liveActiveId) return;
+    if (!isVerifiedLive || !liveActiveId) return;
     const unsubMsgs = subscribeMessages(liveTargetType, liveActiveId, setLiveMessages);
     return unsubMsgs;
-  }, [isLive, liveTargetType, liveActiveId]);
+  }, [isVerifiedLive, liveTargetType, liveActiveId]);
 
   // Subscribe to active channel's HW SOS votes (when viewing a class channel)
   useEffect(() => {
-    if (!isLive || !liveUid || liveTargetType !== 'channel' || !liveActiveId) return;
+    if (!isVerifiedLive || !liveUid || liveTargetType !== 'channel' || !liveActiveId) return;
     const unsubSos = subscribeSosVotes(liveActiveId, liveUid, setLiveSos);
     return unsubSos;
-  }, [isLive, liveUid, liveTargetType, liveActiveId]);
+  }, [isVerifiedLive, liveUid, liveTargetType, liveActiveId]);
 
   // Tick simulated in-school clock every second
   useEffect(() => {
@@ -228,10 +269,7 @@ export default function App() {
   }, []);
 
   // Derive active profiles, channels, poll, homework, library zones, and leaderboard
-  const liveMe = useMemo(
-    () => (liveUid ? liveProfiles.find((p) => p.uid === liveUid) || null : null),
-    [liveProfiles, liveUid]
-  );
+  const liveMe = liveMyProfile;
 
   const currentUser: StudentProfile = useMemo(() => {
     if (isLive && liveMe) return liveMe;
@@ -402,8 +440,10 @@ export default function App() {
 
   const handleSignOut = async () => {
     await signOut(auth);
+    setLiveMyProfile(null);
+    setLiveMyProfileLoaded(false);
+    setLiveInviteCodes([]);
     setLiveProfiles([]);
-    setLiveProfilesLoaded(false);
     setLiveMessages([]);
     setLiveHomework([]);
     setLiveTargetType('channel');
@@ -411,6 +451,59 @@ export default function App() {
     setPreviewEntered(false);
     setEditProfileOpen(false);
     setDirectoryOpen(false);
+    setAddFriendsOpen(false);
+    setOnboardingError(null);
+    setInviteError(null);
+  };
+
+  const handleGenerateInviteCode = async (): Promise<InviteCodeRecord | null> => {
+    setInviteError(null);
+    if (isVerifiedLive && liveUid) {
+      setInviteBusy(true);
+      try {
+        return await createInviteCodeLive({
+          uid: liveUid,
+          name: currentUser.name,
+          grade: currentUser.grade,
+        });
+      } catch (err) {
+        setInviteError(err instanceof Error ? err.message : 'Failed to generate verification code.');
+        return null;
+      } finally {
+        setInviteBusy(false);
+      }
+    }
+    // Local preview mode: produce a fresh unique code each click
+    const nowMs = Date.now();
+    const existingSet = new Set(previewInviteCodes.map((c) => c.code));
+    let code = generateVerificationCode();
+    while (existingSet.has(code)) {
+      code = generateVerificationCode();
+    }
+    const created: InviteCodeRecord = {
+      code,
+      createdByUid: currentUser.id,
+      createdByName: currentUser.name,
+      createdByGrade: currentUser.grade,
+      used: false,
+      usedByUid: '',
+      usedByName: '',
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + INVITE_CODE_TTL_MS,
+    };
+    setPreviewInviteCodes((prev) => [created, ...prev]);
+    return created;
+  };
+
+  const handleRevokeInviteCode = (code: string) => {
+    setInviteError(null);
+    if (isVerifiedLive) {
+      void revokeInviteCodeLive(code).catch((err) => {
+        setInviteError(err instanceof Error ? err.message : 'Failed to revoke verification code.');
+      });
+      return;
+    }
+    setPreviewInviteCodes((prev) => prev.filter((item) => item.code !== code));
   };
 
   const handleSaveProfileSetup = async (next: {
@@ -418,20 +511,39 @@ export default function App() {
     grade: string;
     club: string;
     accentColor: string;
+    verificationCode: string;
   }) => {
     const initials = computeInitials(next.name);
     if (isLive && liveUid) {
       setProfileSaving(true);
+      setOnboardingError(null);
       try {
-        await updateProfilePatchLive(liveUid, {
-          name: next.name,
-          initials,
-          grade: next.grade,
-          club: next.club,
-          accentColor: next.accentColor,
-          onboardingComplete: true,
-        });
-        setEditProfileOpen(false);
+        if (!liveMyProfile?.onboardingComplete) {
+          const result = await completeOnboardingWithCodeLive({
+            uid: liveUid,
+            userEmail: fbUser?.email ?? null,
+            name: next.name,
+            initials,
+            grade: next.grade,
+            club: next.club,
+            accentColor: next.accentColor,
+            verificationCode: next.verificationCode,
+          });
+          if (!result.ok) {
+            setOnboardingError(result.error);
+          }
+        } else {
+          await updateProfilePatchLive(liveUid, {
+            name: next.name,
+            initials,
+            grade: next.grade,
+            club: next.club,
+            accentColor: next.accentColor,
+          });
+          setEditProfileOpen(false);
+        }
+      } catch (err) {
+        setOnboardingError(err instanceof Error ? err.message : 'Could not complete sign-up.');
       } finally {
         setProfileSaving(false);
       }
@@ -509,6 +621,7 @@ export default function App() {
       if (e.key === 'Escape') {
         if (viewingSnap) return setViewingSnap(null);
         if (authModalOpen) return setAuthModalOpen(false);
+        if (addFriendsOpen) return setAddFriendsOpen(false);
         if (directoryOpen) return setDirectoryOpen(false);
         if (editProfileOpen) return setEditProfileOpen(false);
         if (snapStudioOpen) {
@@ -526,7 +639,7 @@ export default function App() {
       const tag = (e.target as HTMLElement | null)?.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement | null)?.isContentEditable;
 
-      if (e.code === 'Space' && !typing && !studyMode && !snapStudioOpen && !gamesOpen && !libraryOpen && !capsuleOpen && !authModalOpen && !directoryOpen && !editProfileOpen) {
+      if (e.code === 'Space' && !typing && !studyMode && !snapStudioOpen && !gamesOpen && !libraryOpen && !capsuleOpen && !authModalOpen && !directoryOpen && !addFriendsOpen && !editProfileOpen) {
         const latestEphemeral = [...activeMessages]
           .reverse()
           .find((m) => m.tier === 'ephemeral' && !m.viewedAt);
@@ -561,7 +674,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('paste', onPaste);
     };
-  }, [activeMessages, authModalOpen, capsuleOpen, directoryOpen, editProfileOpen, gamesOpen, libraryOpen, snapStudioOpen, studyMode, viewingSnap]);
+  }, [activeMessages, addFriendsOpen, authModalOpen, capsuleOpen, directoryOpen, editProfileOpen, gamesOpen, libraryOpen, snapStudioOpen, studyMode, viewingSnap]);
 
   const handleSelectChannel = async (channelId: string) => {
     const target = channels.find((c) => c.id === channelId);
@@ -798,7 +911,7 @@ export default function App() {
     }
   };
 
-  const needsOnboarding = Boolean(isLive && liveProfilesLoaded && (!liveMe || !liveMe.onboardingComplete));
+  const needsOnboarding = Boolean(isLive && liveMyProfileLoaded && !liveMyProfile?.onboardingComplete);
 
   if (!authReady) {
     return (
@@ -823,6 +936,51 @@ export default function App() {
           setPreviewEntered(true);
         }}
       />
+    );
+  }
+
+  if (isLive && !liveMyProfileLoaded) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-white dark:bg-[#0D1016] text-slate-500 dark:text-slate-400 text-sm">
+        Verifying your NVD Hub account...
+      </div>
+    );
+  }
+
+  if (needsOnboarding) {
+    return (
+      <div className="h-screen w-screen flex flex-col bg-slate-50 dark:bg-[#0D1016] text-slate-900 dark:text-slate-100">
+        <header className="h-14 px-6 border-b border-slate-200 dark:border-[#232938] bg-white dark:bg-[#10141D] flex items-center justify-between">
+          <div className="text-sm font-bold tracking-tight">NVD Hub · Verification Required</div>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-slate-500 dark:text-slate-400 hidden sm:inline">
+              {fbUser?.email}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-[#283145] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#1B2232] inline-flex items-center gap-1.5"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign out
+            </button>
+          </div>
+        </header>
+        <div className="flex-1">
+          <GradeSetupModal
+            mode="onboarding"
+            initialName={currentUser.name}
+            initialGrade={currentUser.grade}
+            initialClub={currentUser.club}
+            initialColor={currentUser.accentColor}
+            requireVerificationCode
+            isBootstrapOwner={isBootstrapOwner}
+            busy={profileSaving}
+            serverError={onboardingError}
+            onSave={(profile) => void handleSaveProfileSetup(profile)}
+          />
+        </div>
+      </div>
     );
   }
 
@@ -890,6 +1048,10 @@ export default function App() {
         onOpenLibraryMap={() => setLibraryOpen(true)}
         onOpenTimeCapsule={() => setCapsuleOpen(true)}
         onOpenDirectory={() => setDirectoryOpen(true)}
+        onOpenAddFriends={() => {
+          setInviteError(null);
+          setAddFriendsOpen(true);
+        }}
         onEditProfile={() => setEditProfileOpen(true)}
         isLiveSync={isLive}
         onOpenAuth={() => setAuthModalOpen(true)}
@@ -1203,16 +1365,30 @@ export default function App() {
         />
       )}
 
-      {(needsOnboarding || editProfileOpen) && (
+      {addFriendsOpen && (
+        <AddFriendsModal
+          codes={isVerifiedLive ? liveInviteCodes : previewInviteCodes}
+          isLiveSync={isVerifiedLive}
+          busy={inviteBusy}
+          error={inviteError}
+          onGenerateCode={handleGenerateInviteCode}
+          onRevokeCode={handleRevokeInviteCode}
+          onOpenDirectory={() => setDirectoryOpen(true)}
+          onClose={() => setAddFriendsOpen(false)}
+        />
+      )}
+
+      {editProfileOpen && (
         <GradeSetupModal
-          mode={needsOnboarding ? 'onboarding' : 'edit'}
+          mode="edit"
           initialName={currentUser.name}
           initialGrade={currentUser.grade}
           initialClub={currentUser.club}
           initialColor={currentUser.accentColor}
           busy={profileSaving}
+          serverError={onboardingError}
           onSave={(profile) => void handleSaveProfileSetup(profile)}
-          onClose={needsOnboarding ? undefined : () => setEditProfileOpen(false)}
+          onClose={() => setEditProfileOpen(false)}
         />
       )}
     </div>

@@ -11,6 +11,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCodeFormat(code) {
+      return code is string && code.size() >= 8 && code.size() <= 24 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -23,8 +27,18 @@ service cloud.firestore {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
+    function isBootstrapOwner() {
+      return isSignedIn() && request.auth.token.email == 'joebobkins3@gmail.com';
+    }
+
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isVerifiedMember() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.onboardingComplete == true;
     }
 
     function isValidOptionalString(data, key, maxLen) {
@@ -49,7 +63,7 @@ service cloud.firestore {
           'libraryZoneId', 'streak', 'streakSymbol', 'isNvnet',
           'ticTacToeWins', 'ticTacToeLosses', 'ticTacToeDraws',
           'wordStreak', 'wordleDateKey', 'wordleSolved', 'onboardingComplete',
-          'totalPoints', 'createdAt', 'updatedAt'
+          'verifiedByCode', 'invitedByUid', 'totalPoints', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.visibility == 'campus' &&
@@ -72,9 +86,44 @@ service cloud.firestore {
         isValidOptionalString(data, 'wordleDateKey', 16) &&
         (!('wordleSolved' in data) || data.wordleSolved is bool) &&
         (!('onboardingComplete' in data) || data.onboardingComplete is bool) &&
+        isValidOptionalString(data, 'verifiedByCode', 24) &&
+        isValidOptionalString(data, 'invitedByUid', 128) &&
         data.totalPoints is number && data.totalPoints >= 0 && data.totalPoints <= 1000000 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidInviteCode(data) {
+      return data.keys().hasAll([
+          'code', 'createdByUid', 'createdByName', 'createdByGrade',
+          'used', 'usedByUid', 'usedByName', 'createdAt', 'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'createdByUid', 'createdByName', 'createdByGrade',
+          'used', 'usedByUid', 'usedByName', 'createdAt', 'expiresAt', 'usedAt'
+        ]) &&
+        isValidCodeFormat(data.code) &&
+        isValidId(data.createdByUid) &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
+        data.createdByGrade is string && data.createdByGrade.size() >= 1 && data.createdByGrade.size() <= 12 &&
+        data.used is bool &&
+        data.usedByUid is string && data.usedByUid.size() <= 128 &&
+        data.usedByName is string && data.usedByName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.expiresAt is timestamp &&
+        (!('usedAt' in data) || data.usedAt is timestamp);
+    }
+
+    function hasValidAtomicRedemption(code, invitedByUid) {
+      return isValidCodeFormat(code) &&
+        exists(/databases/$(database)/documents/inviteCodes/$(code)) &&
+        get(/databases/$(database)/documents/inviteCodes/$(code)).data.used == false &&
+        get(/databases/$(database)/documents/inviteCodes/$(code)).data.createdByUid != request.auth.uid &&
+        request.time < get(/databases/$(database)/documents/inviteCodes/$(code)).data.createdAt + duration.value(24, 'h') &&
+        invitedByUid == get(/databases/$(database)/documents/inviteCodes/$(code)).data.createdByUid &&
+        getAfter(/databases/$(database)/documents/inviteCodes/$(code)).data.used == true &&
+        getAfter(/databases/$(database)/documents/inviteCodes/$(code)).data.usedByUid == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/inviteCodes/$(code)).data.usedAt == request.time;
     }
 
     function isValidPrivateAccount(data) {
@@ -234,12 +283,15 @@ service cloud.firestore {
 
     // ---- 1. Public Student Directory (No PII) ----
     match /profiles/{uid} {
-      allow get: if isSignedIn() && isValidId(uid);
-      allow list: if isSignedIn() && existing().visibility == 'campus';
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isVerifiedMember());
+      allow list: if isVerifiedMember() && existing().visibility == 'campus';
       allow create: if isOwner(uid) &&
         isValidId(uid) &&
         isValidProfile(incoming()) &&
         incoming().uid == request.auth.uid &&
+        (!('onboardingComplete' in incoming()) || incoming().onboardingComplete == false) &&
+        (!('verifiedByCode' in incoming()) || incoming().verifiedByCode == '') &&
+        (!('invitedByUid' in incoming()) || incoming().invitedByUid == '') &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isOwner(uid) &&
@@ -247,15 +299,77 @@ service cloud.firestore {
         isValidProfile(incoming()) &&
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'initials', 'grade', 'club', 'accentColor', 'vibeCheck',
-          'periodStatus', 'lunchLocation', 'libraryZoneId',
-          'streak', 'streakSymbol', 'ticTacToeWins', 'ticTacToeLosses',
-          'ticTacToeDraws', 'wordStreak', 'wordleDateKey', 'wordleSolved',
-          'onboardingComplete', 'totalPoints', 'updatedAt'
-        ]);
+        incoming().updatedAt == request.time && (
+          // Action 1: Complete sign-up via valid unused 24h verification code (or owner bootstrap)
+          (
+            (!('onboardingComplete' in existing()) || existing().onboardingComplete == false) &&
+            incoming().onboardingComplete == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'initials', 'grade', 'club', 'accentColor',
+              'onboardingComplete', 'verifiedByCode', 'invitedByUid', 'updatedAt'
+            ]) && (
+              isBootstrapOwner() ||
+              (
+                'verifiedByCode' in incoming() &&
+                'invitedByUid' in incoming() &&
+                hasValidAtomicRedemption(incoming().verifiedByCode, incoming().invitedByUid)
+              )
+            )
+          ) ||
+          // Action 2: Routine profile edit after already verified
+          (
+            'onboardingComplete' in existing() &&
+            existing().onboardingComplete == true &&
+            incoming().onboardingComplete == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'initials', 'grade', 'club', 'accentColor', 'vibeCheck',
+              'periodStatus', 'lunchLocation', 'libraryZoneId',
+              'streak', 'streakSymbol', 'ticTacToeWins', 'ticTacToeLosses',
+              'ticTacToeDraws', 'wordStreak', 'wordleDateKey', 'wordleSolved',
+              'totalPoints', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if false;
+    }
+
+    // ---- 1b. Single-Use 24-Hour Invite / Verification Codes ----
+    match /inviteCodes/{code} {
+      allow get: if isSignedIn() && isValidCodeFormat(code);
+      allow list: if isVerifiedMember() && existing().createdByUid == request.auth.uid;
+      allow create: if isVerifiedMember() &&
+        isValidCodeFormat(code) &&
+        isValidInviteCode(incoming()) &&
+        incoming().code == code &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().used == false &&
+        incoming().usedByUid == '' &&
+        incoming().usedByName == '' &&
+        !('usedAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().expiresAt > request.time &&
+        incoming().expiresAt <= request.time + duration.value(25, 'h');
+      allow update: if isSignedIn() &&
+        !isVerifiedMember() &&
+        isValidCodeFormat(code) &&
+        isValidInviteCode(incoming()) &&
+        existing().used == false &&
+        existing().createdByUid != request.auth.uid &&
+        request.time < existing().createdAt + duration.value(24, 'h') &&
+        incoming().code == existing().code &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdByName == existing().createdByName &&
+        incoming().createdByGrade == existing().createdByGrade &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().expiresAt == existing().expiresAt &&
+        incoming().used == true &&
+        incoming().usedByUid == request.auth.uid &&
+        incoming().usedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['used', 'usedByUid', 'usedByName', 'usedAt']);
+      allow delete: if isVerifiedMember() &&
+        isValidCodeFormat(code) &&
+        existing().createdByUid == request.auth.uid &&
+        existing().used == false;
     }
 
     // ---- 2. Private Account PII (Owner Only) ----
@@ -306,9 +420,9 @@ service cloud.firestore {
 
     // ---- 4. Shared Channels, SOS Votes, Messages & Reactions ----
     match /channels/{channelId} {
-      allow get: if isSignedIn() && isValidId(channelId);
-      allow list: if isSignedIn() && existing().visibility == 'campus';
-      allow create: if isSignedIn() &&
+      allow get: if isVerifiedMember() && isValidId(channelId);
+      allow list: if isVerifiedMember() && existing().visibility == 'campus';
+      allow create: if isVerifiedMember() &&
         isValidId(channelId) &&
         isValidChannel(incoming()) &&
         incoming().id == channelId &&
@@ -319,9 +433,10 @@ service cloud.firestore {
       allow delete: if false;
 
       match /sosVotes/{uid} {
-        allow get: if isSignedIn() && isValidId(channelId) && isValidId(uid);
-        allow list: if isSignedIn() && existing().channelId == channelId;
+        allow get: if isVerifiedMember() && isValidId(channelId) && isValidId(uid);
+        allow list: if isVerifiedMember() && existing().channelId == channelId;
         allow create: if isOwner(uid) &&
+          isVerifiedMember() &&
           isValidId(channelId) &&
           isValidId(uid) &&
           isValidSosVote(incoming()) &&
@@ -330,6 +445,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/channels/$(channelId));
         allow update: if isOwner(uid) &&
+          isVerifiedMember() &&
           isValidId(channelId) &&
           isValidId(uid) &&
           isValidSosVote(incoming()) &&
@@ -337,13 +453,13 @@ service cloud.firestore {
           incoming().channelId == existing().channelId &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['choice', 'updatedAt']);
-        allow delete: if isOwner(uid) && isValidId(channelId) && isValidId(uid);
+        allow delete: if isOwner(uid) && isVerifiedMember() && isValidId(channelId) && isValidId(uid);
       }
 
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(channelId) && isValidId(messageId);
-        allow list: if isSignedIn() && existing().channelId == channelId;
-        allow create: if isSignedIn() &&
+        allow get: if isVerifiedMember() && isValidId(channelId) && isValidId(messageId);
+        allow list: if isVerifiedMember() && existing().channelId == channelId;
+        allow create: if isVerifiedMember() &&
           isValidId(channelId) &&
           isValidId(messageId) &&
           isValidMessage(incoming()) &&
@@ -353,7 +469,7 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/channels/$(channelId));
-        allow update: if isSignedIn() &&
+        allow update: if isVerifiedMember() &&
           isValidId(channelId) &&
           isValidId(messageId) &&
           isValidMessage(incoming()) &&
@@ -364,15 +480,15 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'keepUntilLabel', 'text', 'updatedAt']);
-        allow delete: if isSignedIn() &&
+        allow delete: if isVerifiedMember() &&
           isValidId(channelId) &&
           isValidId(messageId) &&
           existing().senderId == request.auth.uid;
 
         match /reactions/{reactionId} {
-          allow get: if isSignedIn() && isValidId(channelId) && isValidId(messageId) && isValidId(reactionId);
-          allow list: if isSignedIn() && existing().messageId == messageId;
-          allow create: if isSignedIn() &&
+          allow get: if isVerifiedMember() && isValidId(channelId) && isValidId(messageId) && isValidId(reactionId);
+          allow list: if isVerifiedMember() && existing().messageId == messageId;
+          allow create: if isVerifiedMember() &&
             isValidId(channelId) &&
             isValidId(messageId) &&
             isValidId(reactionId) &&
@@ -382,7 +498,7 @@ service cloud.firestore {
             incoming().createdAt == request.time &&
             exists(/databases/$(database)/documents/channels/$(channelId)/messages/$(messageId));
           allow update: if false;
-          allow delete: if isSignedIn() &&
+          allow delete: if isVerifiedMember() &&
             isValidId(channelId) &&
             isValidId(messageId) &&
             isValidId(reactionId) &&
@@ -393,9 +509,9 @@ service cloud.firestore {
 
     // ---- 5. Daily Campus Polls & Per-User Votes ----
     match /polls/{pollId} {
-      allow get: if isSignedIn() && isValidId(pollId);
-      allow list: if isSignedIn() && existing().visibility == 'campus';
-      allow create: if isSignedIn() &&
+      allow get: if isVerifiedMember() && isValidId(pollId);
+      allow list: if isVerifiedMember() && existing().visibility == 'campus';
+      allow create: if isVerifiedMember() &&
         isValidId(pollId) &&
         isValidPoll(incoming()) &&
         incoming().id == pollId &&
@@ -405,9 +521,10 @@ service cloud.firestore {
       allow delete: if false;
 
       match /votes/{uid} {
-        allow get: if isSignedIn() && isValidId(pollId) && isValidId(uid);
-        allow list: if isSignedIn() && existing().pollId == pollId;
+        allow get: if isVerifiedMember() && isValidId(pollId) && isValidId(uid);
+        allow list: if isVerifiedMember() && existing().pollId == pollId;
         allow create: if isOwner(uid) &&
+          isVerifiedMember() &&
           isValidId(pollId) &&
           isValidId(uid) &&
           isValidPollVote(incoming()) &&
@@ -416,6 +533,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           exists(/databases/$(database)/documents/polls/$(pollId));
         allow update: if isOwner(uid) &&
+          isVerifiedMember() &&
           isValidId(pollId) &&
           isValidId(uid) &&
           isValidPollVote(incoming()) &&
@@ -423,22 +541,22 @@ service cloud.firestore {
           incoming().pollId == existing().pollId &&
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['optionId', 'updatedAt']);
-        allow delete: if isOwner(uid) && isValidId(pollId) && isValidId(uid);
+        allow delete: if isOwner(uid) && isVerifiedMember() && isValidId(pollId) && isValidId(uid);
       }
     }
 
     // ---- 6. Private 1:1 Direct Message Threads ----
     match /directMessages/{dmId} {
-      allow get: if isSignedIn() && isValidId(dmId) && request.auth.uid in existing().participants;
-      allow list: if isSignedIn() && request.auth.uid in existing().participants;
-      allow create: if isSignedIn() &&
+      allow get: if isVerifiedMember() && isValidId(dmId) && request.auth.uid in existing().participants;
+      allow list: if isVerifiedMember() && request.auth.uid in existing().participants;
+      allow create: if isVerifiedMember() &&
         isValidId(dmId) &&
         isValidDirectThread(incoming()) &&
         incoming().id == dmId &&
         request.auth.uid in incoming().participants &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isSignedIn() &&
+      allow update: if isVerifiedMember() &&
         isValidId(dmId) &&
         isValidDirectThread(incoming()) &&
         request.auth.uid in existing().participants &&
@@ -450,9 +568,9 @@ service cloud.firestore {
       allow delete: if false;
 
       match /messages/{messageId} {
-        allow get: if isSignedIn() && isValidId(dmId) && isValidId(messageId) && isDmParticipant(dmId);
-        allow list: if isSignedIn() && existing().channelId == dmId && isDmParticipant(dmId);
-        allow create: if isSignedIn() &&
+        allow get: if isVerifiedMember() && isValidId(dmId) && isValidId(messageId) && isDmParticipant(dmId);
+        allow list: if isVerifiedMember() && existing().channelId == dmId && isDmParticipant(dmId);
+        allow create: if isVerifiedMember() &&
           isValidId(dmId) &&
           isValidId(messageId) &&
           isValidMessage(incoming()) &&
@@ -462,7 +580,7 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time &&
           isDmParticipant(dmId);
-        allow update: if isSignedIn() &&
+        allow update: if isVerifiedMember() &&
           isValidId(dmId) &&
           isValidId(messageId) &&
           isValidMessage(incoming()) &&
@@ -474,7 +592,7 @@ service cloud.firestore {
           incoming().updatedAt == request.time &&
           incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'keepUntilLabel', 'text', 'updatedAt']) &&
           isDmParticipant(dmId);
-        allow delete: if isSignedIn() &&
+        allow delete: if isVerifiedMember() &&
           isValidId(dmId) &&
           isValidId(messageId) &&
           existing().senderId == request.auth.uid &&

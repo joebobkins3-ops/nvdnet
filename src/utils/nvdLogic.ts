@@ -347,6 +347,71 @@ export function formatAuthErrorMessage(rawError: unknown): string {
   return message;
 }
 
+export const INVITE_CODE_TTL_MS = 24 * 60 * 60 * 1000;
+const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/**
+ * Generates a unique, human-readable single-use verification code (e.g. NVD-7K4M-9P2Q).
+ * Uses Web Crypto when available for strong unpredictability.
+ */
+export function generateVerificationCode(randomBytes?: Uint8Array): string {
+  let bytes: Uint8Array;
+  if (randomBytes) {
+    bytes = randomBytes;
+  } else {
+    const generated = new Uint8Array(8);
+    if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
+      globalThis.crypto.getRandomValues(generated);
+    } else {
+      for (let i = 0; i < generated.length; i++) {
+        generated[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    bytes = generated;
+  }
+  let chars = '';
+  for (let i = 0; i < 8; i++) {
+    chars += INVITE_ALPHABET[bytes[i] % INVITE_ALPHABET.length];
+  }
+  return `NVD-${chars.slice(0, 4)}-${chars.slice(4, 8)}`;
+}
+
+export function normalizeVerificationCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+export function isValidVerificationCodeFormat(raw: string): boolean {
+  const norm = normalizeVerificationCode(raw);
+  return /^[A-Z0-9-]{8,24}$/.test(norm) && norm.replace(/-/g, '').length >= 8;
+}
+
+export type InviteCodeStatus = 'active' | 'used' | 'expired';
+
+export function getInviteCodeStatus(
+  record: { used: boolean; createdAtMs: number; expiresAtMs?: number },
+  nowMs: number = Date.now()
+): InviteCodeStatus {
+  if (record.used) return 'used';
+  const effectiveExpiry = record.createdAtMs + INVITE_CODE_TTL_MS;
+  if (nowMs >= effectiveExpiry) return 'expired';
+  return 'active';
+}
+
+export function formatCodeExpiry(expiresAtMs: number, nowMs: number = Date.now()): string {
+  const diffMs = expiresAtMs - nowMs;
+  if (diffMs <= 0) return 'Expired';
+  const totalMinutes = Math.floor(diffMs / 60000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0) {
+    return `${hours}h ${minutes}m left`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m left`;
+  }
+  return 'Less than 1m left';
+}
+
 /**
  * Simulated in-school clock starting during Period 3 (10:38 AM) so countdowns
  * and period-synced statuses feel alive regardless of when the preview runs.

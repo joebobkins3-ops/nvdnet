@@ -191,3 +191,16 @@ export interface NvdHubState {
   wordleDateKey: string;
   ticTacToeScore: { wins: number; losses: number; draws: number };
 }
+
+export interface InviteCodeRecord {
+  code: string;
+  createdByUid: string;
+  createdByName: string;
+  createdByGrade: string;
+  used: boolean;
+  usedByUid: string;
+  usedByName: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  usedAtMs?: number;
+}
